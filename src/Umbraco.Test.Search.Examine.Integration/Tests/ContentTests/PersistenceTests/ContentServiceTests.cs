@@ -14,6 +14,7 @@ using Umbraco.Cms.Core.Services.ContentTypeEditing;
 using Umbraco.Cms.Core.Services.OperationStatus;
 using Umbraco.Cms.Core.Sync;
 using Umbraco.Cms.Infrastructure.Install;
+using Umbraco.Cms.Infrastructure.Persistence.SqlSyntax;
 using Umbraco.Cms.Infrastructure.Scoping;
 using Umbraco.Cms.Search.Core.Cache.Language;
 using Umbraco.Cms.Search.Core.DependencyInjection;
@@ -21,6 +22,7 @@ using Umbraco.Cms.Search.Core.Models.Indexing;
 using Umbraco.Cms.Search.Core.Models.Persistence;
 using Umbraco.Cms.Search.Core.NotificationHandlers;
 using Umbraco.Cms.Search.Core.Persistence;
+using Umbraco.Cms.Search.Core.Persistence.Migration;
 using Umbraco.Cms.Tests.Common.Builders;
 using Umbraco.Cms.Tests.Common.Testing;
 using Umbraco.Cms.Tests.Integration.Testing;
@@ -49,6 +51,8 @@ public class ContentServiceTests : UmbracoIntegrationTest
     private IContentService ContentService => GetRequiredService<IContentService>();
 
     private IIndexDocumentRepository IndexDocumentRepository => GetRequiredService<IIndexDocumentRepository>();
+
+    private IKeyValueService KeyValueService => GetRequiredService<IKeyValueService>();
 
     private IContent _rootDocument = null!;
 
@@ -88,6 +92,40 @@ public class ContentServiceTests : UmbracoIntegrationTest
         IEnumerable<string> tables = scope.Database.SqlContext.SqlSyntax.GetTablesInSchema(scope.Database);
         var result = tables.Any(x => x.InvariantEquals(Constants.Persistence.IndexDocumentTableName));
         Assert.That(result, Is.True);
+    }
+
+    [Test]
+    public async Task MigrationAddsKeyPublishedIndex()
+    {
+        var plan = new CustomPackageMigrationPlan();
+        await PackageMigrationRunner.RunPackageMigrationsIfPendingAsync(plan.Name);
+        Assert.That(KeyPublishedIndexExists(), Is.True);
+
+        // Simulate a database migrated before the index existed: drop it and step the plan back to its first migration.
+        using (IScope scope = ScopeProvider.CreateScope(autoComplete: true))
+        {
+            ISqlSyntaxProvider sqlSyntax = scope.Database.SqlContext.SqlSyntax;
+            scope.Database.Execute(string.Format(
+                sqlSyntax.DropIndex,
+                sqlSyntax.GetQuotedName(Constants.Persistence.IndexDocumentKeyPublishedIndexName),
+                sqlSyntax.GetQuotedTableName(Constants.Persistence.IndexDocumentTableName)));
+        }
+
+        Assert.That(KeyPublishedIndexExists(), Is.False);
+        KeyValueService.SetValue(
+            Umbraco.Cms.Core.Constants.Conventions.Migrations.KeyValuePrefix + plan.Name,
+            plan.Transitions[plan.InitialState]!.TargetState);
+
+        await PackageMigrationRunner.RunPackageMigrationsIfPendingAsync(plan.Name);
+
+        Assert.That(KeyPublishedIndexExists(), Is.True);
+    }
+
+    private bool KeyPublishedIndexExists()
+    {
+        using IScope scope = ScopeProvider.CreateScope(autoComplete: true);
+        return scope.Database.SqlContext.SqlSyntax.GetDefinedIndexes(scope.Database)
+            .Any(x => x.Item2.InvariantEquals(Constants.Persistence.IndexDocumentKeyPublishedIndexName));
     }
 
     [TestCase(true)]
