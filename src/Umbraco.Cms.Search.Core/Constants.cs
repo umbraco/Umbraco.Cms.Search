@@ -52,7 +52,5 @@ public static class Constants
         public const string IndexDocumentTableName = Umbraco.Cms.Core.Constants.DatabaseSchema.TableNamePrefix + "IndexDocument";
 
         public const string IndexDocumentKeyPublishedIndexName = "IX_" + IndexDocumentTableName + "_Key_Published";
-
-        public const string IndexDocumentContentUpdateDateTicksColumnName = "contentUpdateDateTicks";
     }
 }

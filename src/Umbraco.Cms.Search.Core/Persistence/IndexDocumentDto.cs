@@ -21,8 +21,4 @@ public class IndexDocumentDto
 
     [Column("fields")]
     public required byte[] Fields { get; set; }
-
-    [Column(Constants.Persistence.IndexDocumentContentUpdateDateTicksColumnName)]
-    [NullSetting(NullSetting = NullSettings.Null)]
-    public long? ContentUpdateDateTicks { get; set; }
 }

@@ -23,7 +23,6 @@ using Umbraco.Cms.Search.Core.Models.Persistence;
 using Umbraco.Cms.Search.Core.NotificationHandlers;
 using Umbraco.Cms.Search.Core.Persistence;
 using Umbraco.Cms.Search.Core.Persistence.Migration;
-using Umbraco.Cms.Search.Core.Services.ContentIndexing;
 using Umbraco.Cms.Tests.Common.Builders;
 using Umbraco.Cms.Tests.Common.Testing;
 using Umbraco.Cms.Tests.Integration.Testing;
@@ -52,8 +51,6 @@ public class ContentServiceTests : UmbracoIntegrationTest
     private IContentService ContentService => GetRequiredService<IContentService>();
 
     private IIndexDocumentRepository IndexDocumentRepository => GetRequiredService<IIndexDocumentRepository>();
-
-    private IContentIndexingDataCollectionService ContentIndexingDataCollectionService => GetRequiredService<IContentIndexingDataCollectionService>();
 
     private IKeyValueService KeyValueService => GetRequiredService<IKeyValueService>();
 
@@ -122,39 +119,6 @@ public class ContentServiceTests : UmbracoIntegrationTest
         await PackageMigrationRunner.RunPackageMigrationsIfPendingAsync(plan.Name);
 
         Assert.That(KeyPublishedIndexExists(), Is.True);
-    }
-
-    [Test]
-    public async Task MigrationAddsContentUpdateDateColumn()
-    {
-        var plan = new CustomPackageMigrationPlan();
-        await PackageMigrationRunner.RunPackageMigrationsIfPendingAsync(plan.Name);
-        Assert.That(ContentUpdateDateColumnExists(), Is.True);
-
-        // Simulate a database migrated before the column existed: drop it and step the plan back to the migration before it.
-        using (IScope scope = ScopeProvider.CreateScope(autoComplete: true))
-        {
-            ISqlSyntaxProvider sqlSyntax = scope.Database.SqlContext.SqlSyntax;
-            scope.Database.Execute(
-                $"ALTER TABLE {sqlSyntax.GetQuotedTableName(Constants.Persistence.IndexDocumentTableName)} DROP COLUMN {sqlSyntax.GetQuotedColumnName(Constants.Persistence.IndexDocumentContentUpdateDateTicksColumnName)}");
-        }
-
-        Assert.That(ContentUpdateDateColumnExists(), Is.False);
-        KeyValueService.SetValue(
-            Umbraco.Cms.Core.Constants.Conventions.Migrations.KeyValuePrefix + plan.Name,
-            plan.Transitions.Values.Single(t => t?.MigrationType == typeof(AddIndexDocumentContentUpdateDateColumn))!.SourceState);
-
-        await PackageMigrationRunner.RunPackageMigrationsIfPendingAsync(plan.Name);
-
-        Assert.That(ContentUpdateDateColumnExists(), Is.True);
-    }
-
-    private bool ContentUpdateDateColumnExists()
-    {
-        using IScope scope = ScopeProvider.CreateScope(autoComplete: true);
-        return scope.Database.SqlContext.SqlSyntax.GetColumnsInSchema(scope.Database)
-            .Any(x => x.TableName.InvariantEquals(Constants.Persistence.IndexDocumentTableName)
-                      && x.ColumnName.InvariantEquals(Constants.Persistence.IndexDocumentContentUpdateDateTicksColumnName));
     }
 
     private bool KeyPublishedIndexExists()
@@ -241,48 +205,6 @@ public class ContentServiceTests : UmbracoIntegrationTest
             // Verify the document was removed
             IndexDocument? deletedDoc = await IndexDocumentRepository.GetAsync(_rootDocument.Key, publish);
             Assert.That(deletedDoc, Is.Null);
-        }
-    }
-
-    [TestCase(true)]
-    [TestCase(false)]
-    public async Task IgnoresEntryCollectedFromOlderContent(bool publish)
-    {
-        await TestSetup(publish);
-        var indexAlias = GetIndexAlias(publish);
-
-        // The state an indexing job loaded before the content changed again.
-        IContent olderContent = ContentService.GetById(_rootDocument.Key)!;
-
-        _rootDocument.Name = "Updated Root Document";
-        await WaitForIndexing(indexAlias, () =>
-        {
-            ContentService.Save(_rootDocument);
-            if (publish)
-            {
-                ContentService.Publish(_rootDocument, ["*"]);
-            }
-
-            return Task.CompletedTask;
-        });
-
-        // Simulate that job writing its entry after the change flushed the stored entry.
-        using (ScopeProvider.CreateScope(autoComplete: true))
-        {
-            await IndexDocumentRepository.DeleteAsync([_rootDocument.Key], publish);
-        }
-
-        await ContentIndexingDataCollectionService.CollectAsync(olderContent, publish, CancellationToken.None);
-
-        IContent currentContent = ContentService.GetById(_rootDocument.Key)!;
-        IndexField[] fields = (await ContentIndexingDataCollectionService.CollectAsync(currentContent, publish, CancellationToken.None))!.ToArray();
-        Assert.That(FieldsContainText(fields, "Updated Root Document"), Is.True);
-
-        using (ScopeProvider.CreateScope(autoComplete: true))
-        {
-            IndexDocument? storedDoc = await IndexDocumentRepository.GetAsync(_rootDocument.Key, publish);
-            Assert.That(storedDoc, Is.Not.Null);
-            Assert.That(FieldsContainText(storedDoc!.Fields, "Updated Root Document"), Is.True);
         }
     }
 
