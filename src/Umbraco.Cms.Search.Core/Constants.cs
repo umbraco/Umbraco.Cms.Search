@@ -50,5 +50,7 @@ public static class Constants
     public static class Persistence
     {
         public const string IndexDocumentTableName = Umbraco.Cms.Core.Constants.DatabaseSchema.TableNamePrefix + "IndexDocument";
+
+        public const string IndexDocumentKeyPublishedIndexName = "IX_" + IndexDocumentTableName + "_Key_Published";
     }
 }
