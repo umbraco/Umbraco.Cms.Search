@@ -84,6 +84,7 @@ public class IndexDocumentService : IIndexDocumentService
                             Key = document.Key,
                             Published = document.Published,
                             Fields = document.Fields.Except(fieldsToRemove).ToArray(),
+                            ContentUpdateDate = document.ContentUpdateDate,
                         }));
             }
         }
