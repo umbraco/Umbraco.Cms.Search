@@ -24,7 +24,15 @@ internal sealed class ContentIndexingDataCollectionService : IContentIndexingDat
         IndexDocument? document = await _indexDocumentService.GetAsync(content.Key, published);
         if (document is not null)
         {
-            return document.Fields;
+            // DateTime equality compares ticks only, so the stored kind does not matter.
+            if (document.ContentUpdateDate == content.UpdateDate)
+            {
+                return document.Fields;
+            }
+
+            // The entry was collected from another state of the content (e.g. written by an indexing job that
+            // loaded the content before it changed again), or before entries were stamped. Replace it.
+            await _indexDocumentService.DeleteAsync([content.Key], published);
         }
 
         ISystemFieldsContentIndexer[] systemFieldsIndexers = _contentIndexers.OfType<ISystemFieldsContentIndexer>().ToArray();
@@ -77,6 +85,7 @@ internal sealed class ContentIndexingDataCollectionService : IContentIndexingDat
             Key = content.Key,
             Fields = fieldsArray,
             Published = published,
+            ContentUpdateDate = content.UpdateDate,
         });
 
         return fieldsArray;
