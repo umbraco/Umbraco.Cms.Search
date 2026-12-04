@@ -9,4 +9,9 @@ public class IndexDocument
     public required IndexField[] Fields { get; init; }
 
     public required bool Published { get; init; }
+
+    /// <summary>
+    /// The update date of the content the fields were collected from. An entry whose update date differs from the content's is stale.
+    /// </summary>
+    public DateTime? ContentUpdateDate { get; init; }
 }
