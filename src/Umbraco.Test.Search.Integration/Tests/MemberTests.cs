@@ -1,5 +1,8 @@
 ﻿using Umbraco.Cms.Core;
+using Umbraco.Cms.Core.DependencyInjection;
+using Umbraco.Cms.Core.Events;
 using Umbraco.Cms.Core.Models;
+using Umbraco.Cms.Core.Notifications;
 using Umbraco.Cms.Core.Services;
 using Umbraco.Cms.Search.Core.Services.ContentIndexing;
 using Umbraco.Cms.Tests.Common.Builders;
@@ -170,6 +173,27 @@ public class MemberTests : ContentBaseTestBase
         Assert.That(documents, Has.Count.EqualTo(ContentChangeStrategyBase.ContentEnumerationPageSize + 3));
     }
 
+    [TestCase(false, 0)]
+    [TestCase(true, 1)]
+    public void SaveMember_RespectsIndexableFieldsChangedState(bool indexableFieldsChanged, int expectedDocumentCount)
+    {
+        IMember member = MemberOne();
+        member.LastLoginDate = DateTime.Now;
+
+        IndexableFieldsChangedSavingNotificationHandler.IndexableFieldsChanged = indexableFieldsChanged;
+        try
+        {
+            MemberService.Save(member);
+        }
+        finally
+        {
+            IndexableFieldsChangedSavingNotificationHandler.IndexableFieldsChanged = null;
+        }
+
+        IReadOnlyList<TestIndexDocument> documents = IndexerAndSearcher.Dump(IndexAliases.Member);
+        Assert.That(documents, Has.Count.EqualTo(expectedDocumentCount));
+    }
+
     private IMemberService MemberService => GetRequiredService<IMemberService>();
 
     private IMemberTypeService MemberTypeService => GetRequiredService<IMemberTypeService>();
@@ -185,6 +209,12 @@ public class MemberTests : ContentBaseTestBase
     private IMember MemberTwo() => MemberService.GetById(MemberTwoKey) ?? throw new InvalidOperationException("Member two was not found");
 
     private IMember MemberThree() => MemberService.GetById(MemberThreeKey) ?? throw new InvalidOperationException("Member three was not found");
+
+    protected override void CustomTestSetup(IUmbracoBuilder builder)
+    {
+        base.CustomTestSetup(builder);
+        builder.AddNotificationHandler<MemberSavingNotification, IndexableFieldsChangedSavingNotificationHandler>();
+    }
 
     [SetUp]
     public async Task SetupTest()
@@ -254,5 +284,20 @@ public class MemberTests : ContentBaseTestBase
         var organizationValue = document.Fields.FirstOrDefault(f => f.FieldName == "organization")?.Value.Texts
             ?.SingleOrDefault();
         Assert.That(organizationValue, Is.EqualTo(organization));
+    }
+
+    // Mimics Umbraco CMS 17.4+, which flags login-only member saves (last login date, security stamp)
+    // with IndexableFieldsChanged = false in the notification state.
+    private sealed class IndexableFieldsChangedSavingNotificationHandler : INotificationHandler<MemberSavingNotification>
+    {
+        public static bool? IndexableFieldsChanged { get; set; }
+
+        public void Handle(MemberSavingNotification notification)
+        {
+            if (IndexableFieldsChanged.HasValue)
+            {
+                notification.State["IndexableFieldsChanged"] = IndexableFieldsChanged.Value;
+            }
+        }
     }
 }

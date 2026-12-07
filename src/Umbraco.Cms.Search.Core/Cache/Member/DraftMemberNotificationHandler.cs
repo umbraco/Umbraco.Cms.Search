@@ -38,7 +38,17 @@ internal sealed class DraftMemberNotificationHandler : ContentNotificationHandle
     }
 
     public void Handle(MemberSavedNotification notification)
-        => Refresh(notification.SavedEntities);
+    {
+        // Umbraco CMS 17.4+ flags member saves that do not change indexable fields (e.g. updating the last
+        // login date at login) with this state key. The key is not available as a constant in CMS 17.0.
+        if (notification.State.TryGetValue("IndexableFieldsChanged", out var indexableFieldsChanged)
+            && indexableFieldsChanged is false)
+        {
+            return;
+        }
+
+        Refresh(notification.SavedEntities);
+    }
 
     public void Handle(MemberDeletedNotification notification)
     {
