@@ -39,7 +39,7 @@ public class Indexer : IExamineIndexer
         // No-op by default. Override in derived classes to handle custom IndexValue types.
     }
 
-    public Task AddOrUpdateAsync(
+    public virtual Task AddOrUpdateAsync(
         string indexAlias,
         Guid key,
         UmbracoObjectTypes objectType,
@@ -231,7 +231,12 @@ public class Indexer : IExamineIndexer
         return Task.CompletedTask;
     }
 
-    private Dictionary<string, IEnumerable<object>> MapToDictionary(IEnumerable<IndexField> fields, string? culture, IEnumerable<string?> segments, ContentProtection? protection)
+    /// <summary>
+    /// Maps the fields of a single document variation (culture) to the Examine field values to index.
+    /// Override to add or change document level values, e.g. by calling the base implementation and adding to the result.
+    /// Use <see cref="AppendCustomIndexValues"/> for values derived from a single <see cref="IndexField"/>.
+    /// </summary>
+    protected virtual Dictionary<string, IEnumerable<object>> MapToDictionary(IEnumerable<IndexField> fields, string? culture, IEnumerable<string?> segments, ContentProtection? protection)
     {
         var result = new Dictionary<string, IEnumerable<object>>();
 
@@ -349,12 +354,18 @@ public class Indexer : IExamineIndexer
         }
     }
 
-    private string ResolveWriteTargetName(string indexAlias)
+    /// <summary>
+    /// Resolves the physical index name to write to: the shadow index while rebuilding, otherwise the active index.
+    /// </summary>
+    protected string ResolveWriteTargetName(string indexAlias)
         => _activeIndexManager.IsRebuilding(indexAlias)
             ? _activeIndexManager.ResolveShadowIndexName(indexAlias)
             : _activeIndexManager.ResolveActiveIndexName(indexAlias);
 
-    private IIndex GetWriteTargetIndex(string indexAlias)
+    /// <summary>
+    /// Gets the index to write to for the index alias (see <see cref="ResolveWriteTargetName"/>).
+    /// </summary>
+    protected IIndex GetWriteTargetIndex(string indexAlias)
     {
         var physicalName = ResolveWriteTargetName(indexAlias);
         return _examineManager.TryGetIndex(physicalName, out IIndex? index)
