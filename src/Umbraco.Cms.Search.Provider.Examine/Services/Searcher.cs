@@ -113,9 +113,15 @@ public class Searcher : IExamineSearcher
     /// </summary>
     /// <remarks>Called once per executed query, so it may run more than once per search (see <see cref="SearcherOptions.ExpandFacetValues"/>).</remarks>
     protected virtual IBooleanOperation CreateBaseQuery(IIndex index, string? query, string? culture, string? segment, AccessContext? accessContext)
+        => CreateBaseQuery(index.Searcher.CreateQuery(), query, culture, segment, accessContext);
+
+    /// <summary>
+    /// Creates the base query on a new query root. Override to add clauses to the root before the base clauses,
+    /// e.g. a raw Lucene query (cast the root to <c>LuceneSearchQueryBase</c>).
+    /// </summary>
+    protected virtual IBooleanOperation CreateBaseQuery(IQuery rootQuery, string? query, string? culture, string? segment, AccessContext? accessContext)
     {
-        IBooleanOperation searchQuery = index.Searcher
-            .CreateQuery()
+        IBooleanOperation searchQuery = rootQuery
             .GroupedOr([Constants.SystemFields.Culture], string.IsNullOrEmpty(culture) ? [Constants.Variance.Invariant] : [culture, Constants.Variance.Invariant]);
 
         if (query is not null)
