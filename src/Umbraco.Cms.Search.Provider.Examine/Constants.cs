@@ -1,13 +1,13 @@
 ﻿namespace Umbraco.Cms.Search.Provider.Examine;
 
-internal static class Constants
+public static class Constants
 {
-    public static class Api
+    internal static class Api
     {
         public const string Name = "search-examine-provider";
     }
 
-    public static class Provider
+    internal static class Provider
     {
         public const string Name = Api.Name;
     }

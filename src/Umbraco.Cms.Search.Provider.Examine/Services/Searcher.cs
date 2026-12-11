@@ -44,7 +44,7 @@ public class Searcher : IExamineSearcher
     /// </summary>
     protected SearcherOptions SearcherOptions { get; }
 
-    public async Task<SearchResult> SearchAsync(
+    public virtual async Task<SearchResult> SearchAsync(
         string indexAlias,
         string? query,
         IEnumerable<Filter>? filters,
@@ -83,11 +83,11 @@ public class Searcher : IExamineSearcher
             var facetFilterResults = new List<FacetResult>();
             foreach (Facet facet in filterFacets)
             {
-                IBooleanOperation facetSearchQuery = CreateBaseQuery();
+                IBooleanOperation facetSearchQuery = CreateBaseQuery(index, query, culture, segment, accessContext);
                 Filter[] effectiveFilters = filtersAsArray!.Where(filter => filter.FieldName != facet.FieldName).ToArray();
                 facetFilterResults.AddRange(Search(facetSearchQuery, effectiveFilters, [facet], null, culture, segment, 0, 0).Facets);
             }
-            SearchResult documentsSearchResult = Search(CreateBaseQuery(), filtersAsArray, facetsAsArray?.Except(filterFacets), sorters, culture, segment, skip, take);
+            SearchResult documentsSearchResult = Search(CreateBaseQuery(index, query, culture, segment, accessContext), filtersAsArray, facetsAsArray?.Except(filterFacets), sorters, culture, segment, skip, take);
             searchResult = documentsSearchResult with
             {
                 Facets = facetFilterResults.Union(documentsSearchResult.Facets)
@@ -95,7 +95,7 @@ public class Searcher : IExamineSearcher
         }
         else
         {
-            searchResult = Search(CreateBaseQuery(), filters, facets, sorters, culture, segment, skip, take);
+            searchResult = Search(CreateBaseQuery(index, query, culture, segment, accessContext), filters, facets, sorters, culture, segment, skip, take);
         }
 
         if (maxSuggestions > 0)
@@ -105,32 +105,43 @@ public class Searcher : IExamineSearcher
         }
 
         return searchResult;
+    }
 
-        IBooleanOperation CreateBaseQuery()
+    /// <summary>
+    /// Creates the base query: culture restriction, free text query and content protection.
+    /// Filters, facets and sorters are applied to the returned query afterwards.
+    /// </summary>
+    /// <remarks>Called once per executed query, so it may run more than once per search (see <see cref="SearcherOptions.ExpandFacetValues"/>).</remarks>
+    protected virtual IBooleanOperation CreateBaseQuery(IIndex index, string? query, string? culture, string? segment, AccessContext? accessContext)
+        => CreateBaseQuery(index.Searcher.CreateQuery(), query, culture, segment, accessContext);
+
+    /// <summary>
+    /// Creates the base query on a new query root. Override to add clauses to the root before the base clauses,
+    /// e.g. a raw Lucene query (cast the root to <c>LuceneSearchQueryBase</c>).
+    /// </summary>
+    protected virtual IBooleanOperation CreateBaseQuery(IQuery rootQuery, string? query, string? culture, string? segment, AccessContext? accessContext)
+    {
+        IBooleanOperation searchQuery = rootQuery
+            .GroupedOr([Constants.SystemFields.Culture], string.IsNullOrEmpty(culture) ? [Constants.Variance.Invariant] : [culture, Constants.Variance.Invariant]);
+
+        if (query is not null)
         {
-            IBooleanOperation searchQuery = index.Searcher
-                .CreateQuery()
-                .GroupedOr([Constants.SystemFields.Culture], string.IsNullOrEmpty(culture) ? [Constants.Variance.Invariant] : [culture, Constants.Variance.Invariant]);
-
-            if (query is not null)
+            // when performing wildcard search on phrase queries, the results can be somewhat surprising. for example:
+            // 1. wildcard search for "something whatever" yields all documents with either "something" or "whatever".
+            // 2. wildcard searching for "some what" does not yield documents with "something", but it does yield
+            //    documents with "whatever" because the wildcard is applied at the end of the query.
+            // to counter for these cases, we split the query into multiple terms and apply wildcard search to each
+            // term with AND grouping.
+            var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            foreach (var term in terms)
             {
-                // when performing wildcard search on phrase queries, the results can be somewhat surprising. for example:
-                // 1. wildcard search for "something whatever" yields all documents with either "something" or "whatever".
-                // 2. wildcard searching for "some what" does not yield documents with "something", but it does yield
-                //    documents with "whatever" because the wildcard is applied at the end of the query.
-                // to counter for these cases, we split the query into multiple terms and apply wildcard search to each
-                // term with AND grouping.
-                var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                foreach (var term in terms)
-                {
-                    searchQuery.And().Group(nestedQuery => CreateAggregatedTextQuery(nestedQuery, term, segment));
-                }
+                searchQuery.And().Group(nestedQuery => CreateAggregatedTextQuery(nestedQuery, term, segment));
             }
-
-            AddProtection(searchQuery, accessContext);
-
-            return searchQuery;
         }
+
+        AddProtection(searchQuery, accessContext);
+
+        return searchQuery;
     }
 
     private SearchResult Search(
@@ -153,14 +164,35 @@ public class Searcher : IExamineSearcher
         AddFacets(searchQuery, deduplicateFacets, culture, segment);
         AddSorters(searchQuery, sortersAsArray, culture, segment);
 
-        // We only need the IndexType and NodeId
-        var selectedFields = new HashSet<string> { ExamineFieldNames.CategoryFieldName, ExamineFieldNames.ItemIdFieldName };
-        searchQuery.SelectFields(selectedFields);
+        searchQuery.SelectFields(GetFieldsToSelect());
 
-        ISearchResults results;
+        ISearchResults results = ExecuteQuery(searchQuery, skip, take);
+
+        IEnumerable<ISearchResult> searchResults = results.ToArray();
+
+        FacetResult[] facetResults = facets is null ? [] : MapFacets(results, deduplicateFacets, culture, segment).ToArray();
+        Document[] searchResultDocuments = take > 0 ? searchResults.Select(MapToDocument).WhereNotNull().ToArray() : [];
+
+        return new SearchResult(results.TotalItemCount, searchResultDocuments, facetResults);
+    }
+
+    /// <summary>
+    /// Gets the index fields to load for each search result. Override to load additional fields,
+    /// and read them in <see cref="MapToDocument"/>.
+    /// </summary>
+    protected virtual ISet<string> GetFieldsToSelect()
+        // We only need the IndexType and NodeId
+        => new HashSet<string> { ExamineFieldNames.CategoryFieldName, ExamineFieldNames.ItemIdFieldName };
+
+    /// <summary>
+    /// Executes the fully composed query (base query, filters, facets and sorters).
+    /// Override to modify or wrap the query execution.
+    /// </summary>
+    protected virtual ISearchResults ExecuteQuery(IBooleanOperation searchQuery, int skip, int take)
+    {
         try
         {
-            results = searchQuery.Execute(new QueryOptions(skip, take));
+            return searchQuery.Execute(new QueryOptions(skip, take));
         }
         catch (ArgumentException e)
         {
@@ -176,16 +208,12 @@ public class Searcher : IExamineSearcher
 
             throw;
         }
-
-        IEnumerable<ISearchResult> searchResults = results.ToArray();
-
-        FacetResult[] facetResults = facets is null ? [] : MapFacets(results, deduplicateFacets, culture, segment).ToArray();
-        Document[] searchResultDocuments = take > 0 ? searchResults.Select(MapToDocument).WhereNotNull().ToArray() : [];
-
-        return new SearchResult(results.TotalItemCount, searchResultDocuments, facetResults);
     }
 
-    private void AddProtection(IBooleanOperation searchQuery, AccessContext? accessContext)
+    /// <summary>
+    /// Adds the content protection restrictions for the access context to the query.
+    /// </summary>
+    protected virtual void AddProtection(IBooleanOperation searchQuery, AccessContext? accessContext)
     {
         if (accessContext?.Bypass is true)
         {
@@ -209,7 +237,10 @@ public class Searcher : IExamineSearcher
         }
     }
 
-    private void AddSorters(IBooleanOperation searchQuery, IEnumerable<Sorter>? sorters, string? culture, string? segment)
+    /// <summary>
+    /// Adds the sorters to the query. Sorters that are not built-in are passed to <see cref="AddCustomSorter"/>.
+    /// </summary>
+    protected virtual void AddSorters(IBooleanOperation searchQuery, IEnumerable<Sorter>? sorters, string? culture, string? segment)
     {
         if (sorters is null)
         {
@@ -277,7 +308,10 @@ public class Searcher : IExamineSearcher
         throw new ArgumentOutOfRangeException(nameof(sorter), $"Unknown sorter type: {sorter.GetType().Name}");
     }
 
-    private void AddFilters(IBooleanOperation searchQuery, IEnumerable<Filter>? filters, string? culture, string? segment)
+    /// <summary>
+    /// Adds the filters to the query. Filters that are not built-in are passed to <see cref="AddCustomFilter"/>.
+    /// </summary>
+    protected virtual void AddFilters(IBooleanOperation searchQuery, IEnumerable<Filter>? filters, string? culture, string? segment)
     {
         if (filters is null)
         {
@@ -403,7 +437,11 @@ public class Searcher : IExamineSearcher
         // No-op by default. Override in derived classes to handle custom Filter types.
     }
 
-    private void AddFacets(IOrdering searchQuery, IEnumerable<Facet>? facets, string? culture, string? segment)
+    /// <summary>
+    /// Adds the facets to the query. Facets that are not built-in are passed to <see cref="AddCustomFacet"/>.
+    /// If overridden, <see cref="MapFacets"/> must handle the same facets.
+    /// </summary>
+    protected virtual void AddFacets(IOrdering searchQuery, IEnumerable<Facet>? facets, string? culture, string? segment)
     {
         if (facets is null)
         {
@@ -518,7 +556,12 @@ public class Searcher : IExamineSearcher
     }
 
 
-    private static Document? MapToDocument(ISearchResult item)
+    /// <summary>
+    /// Maps a search result to a <see cref="Document"/>. Override to return a derived <see cref="Document"/>,
+    /// e.g. by calling the base implementation and adding fields selected in <see cref="GetFieldsToSelect"/>.
+    /// </summary>
+    /// <returns>The mapped document, or null if the result id cannot be mapped (the result is skipped).</returns>
+    protected virtual Document? MapToDocument(ISearchResult item)
     {
         var objectTypeString = item.Values.GetValueOrDefault(ExamineFieldNames.CategoryFieldName);
 
@@ -537,7 +580,11 @@ public class Searcher : IExamineSearcher
             : null;
     }
 
-    private IEnumerable<FacetResult> MapFacets(ISearchResults searchResults, IEnumerable<Facet> queryFacets, string? culture, string? segment)
+    /// <summary>
+    /// Maps the Examine facet results to <see cref="FacetResult"/>s. Facets that are not built-in are passed to
+    /// <see cref="ExtractCustomFacetResult"/>.
+    /// </summary>
+    protected virtual IEnumerable<FacetResult> MapFacets(ISearchResults searchResults, IEnumerable<Facet> queryFacets, string? culture, string? segment)
     {
         foreach (Facet facet in queryFacets)
         {
@@ -672,7 +719,11 @@ public class Searcher : IExamineSearcher
     private static int GetFacetCount(string fieldName, string key, ISearchResults results)
         => (int?)results.GetFacet(fieldName)?.Facet(key)?.Value ?? 0;
 
-    private INestedBooleanOperation CreateAggregatedTextQuery(INestedQuery nestedQuery, string term, string? searchSegment)
+    /// <summary>
+    /// Creates the free text clause for a single search term across the aggregated text fields.
+    /// Override to change how free text is matched or boosted.
+    /// </summary>
+    protected virtual INestedBooleanOperation CreateAggregatedTextQuery(INestedQuery nestedQuery, string term, string? searchSegment)
     {
         // Both an analyzed exact-match clause and a wildcard clause are needed per relevance tier:
         // wildcard queries bypass the analyzer, so they cannot match indexed terms that were
@@ -752,7 +803,11 @@ public class Searcher : IExamineSearcher
         return result;
     }
 
-    private static void EnsureFieldAnalyzersLoaded(IIndex index)
+    /// <summary>
+    /// Must be called before querying an index, so Examine has loaded the per-field analyzers.
+    /// Only needed when <see cref="SearchAsync"/> is overridden without calling the base implementation.
+    /// </summary>
+    protected static void EnsureFieldAnalyzersLoaded(IIndex index)
     {
         if (InitializedIndexes.TryGetValue(index.Name, out _))
         {
