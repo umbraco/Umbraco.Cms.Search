@@ -4,7 +4,7 @@ using Umbraco.Cms.Search.Provider.Examine.Models.Searching.Filtering;
 
 namespace Umbraco.Cms.Search.Provider.Examine.Extensions;
 
-internal static class QueryExtensions
+public static class QueryExtensions
 {
     public static void AddRangeFilter<T>(this IBooleanOperation query, string fieldName, string? segmentFieldName, bool negate, IEnumerable<FilterRange<T>> ranges)
         where T : struct

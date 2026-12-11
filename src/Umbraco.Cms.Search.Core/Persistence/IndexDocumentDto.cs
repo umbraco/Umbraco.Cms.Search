@@ -13,6 +13,7 @@ public class IndexDocumentDto
     public int Id { get; set; }
 
     [Column("key")]
+    [Index(IndexTypes.NonClustered, Name = Constants.Persistence.IndexDocumentKeyPublishedIndexName, ForColumns = "key,published")]
     public required Guid Key { get; set; }
 
     [Column("published")]
